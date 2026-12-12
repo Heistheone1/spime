@@ -1,0 +1,152 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --spime-bg: #f6f6fa;
+    --spime-surface: #ffffff;
+    --spime-sidebar: #fafafd;
+    --spime-surface-elevated: #f0eff7;
+    --spime-hover: #e8e6f3;
+    --spime-border: rgba(17, 17, 27, 0.08);
+    --spime-text: #11111b;
+    --spime-text-secondary: #52526b;
+    --spime-muted: #71718a;
+    --spime-accent: #7c3aed;
+    --spime-accent-hover: #6d28d9;
+    --spime-accent-soft: #ede9fe;
+    --font-display: 'Manrope', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .dark {
+    --spime-bg: #09090d;
+    --spime-surface: #101016;
+    --spime-sidebar: #0d0d13;
+    --spime-surface-elevated: #15151e;
+    --spime-hover: #1d1d28;
+    --spime-border: rgba(255, 255, 255, 0.08);
+    --spime-text: #f5f5fa;
+    --spime-text-secondary: #a1a1b5;
+    --spime-muted: #717184;
+    --spime-accent: #8b5cf6;
+    --spime-accent-hover: #7c3aed;
+    --spime-accent-soft: #c4b5fd;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--spime-bg);
+    color: var(--spime-text);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Conversation Thread Wallpapers */
+.spime-wallpaper-mesh {
+  background-color: #f6f6fa;
+  background-image: radial-gradient(rgba(17, 17, 27, 0.06) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.dark .spime-wallpaper-mesh {
+  background-color: #09090d;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.spime-wallpaper-obsidian {
+  background-color: #f4f3f9;
+  background-image: linear-gradient(180deg, rgba(124, 58, 237, 0.04) 0%, rgba(124, 58, 237, 0) 60%);
+}
+
+.dark .spime-wallpaper-obsidian {
+  background-color: #09090d;
+  background-image: linear-gradient(180deg, rgba(139, 92, 246, 0.07) 0%, rgba(9, 9, 13, 0) 55%);
+}
+
+.spime-wallpaper-aurora {
+  background-color: #f6f6fa;
+  background-image:
+    radial-gradient(circle at 18% 15%, rgba(124, 58, 237, 0.09), transparent 45%),
+    radial-gradient(circle at 82% 85%, rgba(196, 181, 253, 0.14), transparent 45%);
+}
+
+.dark .spime-wallpaper-aurora {
+  background-color: #09090d;
+  background-image:
+    radial-gradient(circle at 18% 15%, rgba(139, 92, 246, 0.14), transparent 46%),
+    radial-gradient(circle at 84% 82%, rgba(99, 102, 241, 0.09), transparent 45%);
+}
+
+.spime-wallpaper-clean {
+  background-color: #f6f6fa;
+}
+
+.dark .spime-wallpaper-clean {
+  background-color: #09090d;
+}
+
+/* Alias used across brand headers */
+.spime-thread-bg {
+  background-color: #f6f6fa;
+  background-image: radial-gradient(rgba(17, 17, 27, 0.06) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.dark .spime-thread-bg {
+  background-color: #09090d;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 181, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 181, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+html[data-reduced-motion='true'] *,
+html[data-reduced-motion='true'] *::before,
+html[data-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SPIME",
+  "description": "Private conversations. No distractions. Real-time private messaging, lifetime messages, disappearing timers, voice notes, and audio/video calling.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
