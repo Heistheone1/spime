@@ -17,6 +17,7 @@ import {
 } from './security';
 import { isSmtpConfigured, sendPasswordReset, sendVerificationCode } from './mailer';
 import { isProductionRuntime } from './env';
+import { getClientIp } from './clientIp';
 import {
   getFollowCounts,
   getFollowList,
@@ -180,7 +181,7 @@ export function createApiRouter(): express.Router {
       const tokenHash = hashToken(rawToken);
       const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
       const ua = req.headers['user-agent'] || '';
-      const ip = req.ip || '';
+      const ip = getClientIp(req);
       const sessionId = crypto.randomUUID();
       db.prepare(
         `INSERT INTO user_sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_used_at)
@@ -237,7 +238,7 @@ export function createApiRouter(): express.Router {
       const days = remember ? 30 : 1;
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
       const ua = req.headers['user-agent'] || '';
-      const ip = req.ip || '';
+      const ip = getClientIp(req);
       const sessionId = crypto.randomUUID();
       db.prepare(
         `INSERT INTO user_sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_used_at)

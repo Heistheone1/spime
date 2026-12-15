@@ -8,6 +8,7 @@ import { setupRealtimeServer, broadcastToConversation } from './server/realtime'
 import { setupLiveTranslateServer } from './server/geminiLive';
 import { createApiRouter } from './server/api';
 import { isProductionRuntime } from './server/env';
+import { resolveTrustProxyHops } from './server/clientIp';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = isProductionRuntime();
@@ -18,7 +19,13 @@ async function startServer(): Promise<void> {
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+
+  // Render terminates TLS at exactly one edge proxy hop. Trust that many hops
+  // so Express computes the client IP from the right side of X-Forwarded-For;
+  // never read the leftmost (client-supplied) value directly. Outside Render
+  // the default is zero hops, so forwarded headers are ignored.
+  const trustProxyHops = resolveTrustProxyHops();
+  app.set('trust proxy', trustProxyHops);
 
   // Baseline security headers. TLS termination is expected at the reverse proxy
   // in production; cookies are marked Secure when NODE_ENV=production.
@@ -69,6 +76,9 @@ async function startServer(): Promise<void> {
   // Render (and any container host) requires listening on all interfaces.
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`SPIME server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `  Trusted proxy hops: ${trustProxyHops === false ? 'none (forwarded headers ignored)' : trustProxyHops}`
+    );
     if (!IS_PROD) {
       console.log(`  API:      http://localhost:${PORT}/api`);
       console.log(`  Frontend: run "npx vite" separately (proxied to :${PORT})`);

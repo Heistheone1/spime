@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import { isProductionRuntime } from './env';
+import { getClientIp } from './clientIp';
 
 export { rateLimitStore };
 
@@ -14,16 +15,6 @@ const WINDOW_MS = 60_000;
 const DEFAULT_LIMIT = 120;
 const DEV_LIMIT = 50000;
 
-/** Return the best-available client IP, respecting the reverse proxy. */
-function getClientIp(req: Request): string {
-  const forwarded = req.header('x-forwarded-for');
-  if (forwarded) {
-    const candidates = forwarded.split(',').map((s) => s.trim()).filter(Boolean);
-    return candidates[0] || req.ip || '127.0.0.1';
-  }
-  return req.ip || req.socket.remoteAddress || '127.0.0.1';
-}
-
 /** Evict expired IP rate-limit entries to prevent unbounded Map growth. */
 function evictExpiredIpEntries(now: number): void {
   for (const [ip, entry] of rateLimitStore.ip.entries()) {
@@ -33,7 +24,17 @@ function evictExpiredIpEntries(now: number): void {
   }
 }
 
-export function rateLimitMiddleware() {
+interface RateLimitOptions {
+  /** Maximum requests per window. Defaults to the environment's policy. */
+  limit?: number;
+  /** Window length in milliseconds. Defaults to 60 seconds. */
+  windowMs?: number;
+}
+
+export function rateLimitMiddleware(options: RateLimitOptions = {}) {
+  const limit = options.limit ?? (isProductionRuntime() ? DEFAULT_LIMIT : DEV_LIMIT);
+  const windowMs = options.windowMs ?? WINDOW_MS;
+
   return function (req: Request, res: Response, next: NextFunction): void {
     const ip = getClientIp(req);
     const now = Date.now();
@@ -41,13 +42,12 @@ export function rateLimitMiddleware() {
     const entry = rateLimitStore.ip.get(ip);
 
     if (!entry || now >= entry.reset) {
-      rateLimitStore.ip.set(ip, { count: 1, reset: now + WINDOW_MS });
+      rateLimitStore.ip.set(ip, { count: 1, reset: now + windowMs });
       next();
       return;
     }
 
     entry.count += 1;
-    const limit = isProductionRuntime() ? DEFAULT_LIMIT : DEV_LIMIT;
     if (entry.count > limit) {
       res.status(429).json({ error: 'Too many requests. Please slow down.' });
       return;

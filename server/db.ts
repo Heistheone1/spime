@@ -553,11 +553,16 @@ function seedInitialData(): void {
     const nadiaId = 'user-nadia-004';
     const soraId = 'user-sora-005';
 
+    // password_hash is NOT NULL. Seed a scrypt hash of a random value that is
+    // never stored anywhere, so no password can authenticate these accounts
+    // while a fresh production database can still initialize.
+    const unusablePasswordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+
     const insertProfile = db.prepare(`
       INSERT INTO profiles (
         id, email, username, display_name, password_hash, avatar_url, bio,
         role, is_suspended, email_verified, online_status, last_seen, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, NULL, NULL, '', 'user', 0, 0, 'offline', ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, NULL, '', 'user', 0, 0, 'offline', ?, ?, ?)
     `);
 
     insertProfile.run(
@@ -565,6 +570,7 @@ function seedInitialData(): void {
       'alex@spime.app',
       'alex',
       'Alex Mercer',
+      unusablePasswordHash,
       iso(-60_000),
       iso(-86400_000 * 30),
       iso(-60_000)
@@ -574,6 +580,7 @@ function seedInitialData(): void {
       'maya@spime.app',
       'maya',
       'Maya Chen',
+      unusablePasswordHash,
       iso(-120_000),
       iso(-86400_000 * 28),
       iso(-120_000)
@@ -583,6 +590,7 @@ function seedInitialData(): void {
       'marcus@spime.app',
       'marcus',
       'Marcus Vance',
+      unusablePasswordHash,
       iso(-900_000),
       iso(-86400_000 * 24),
       iso(-900_000)
@@ -592,6 +600,7 @@ function seedInitialData(): void {
       'nadia@spime.app',
       'nadia',
       'Nadia Okafor',
+      unusablePasswordHash,
       iso(-30_000),
       iso(-86400_000 * 20),
       iso(-30_000)
@@ -601,7 +610,7 @@ function seedInitialData(): void {
       'sora@spime.app',
       'sora',
       'Sora Takahashi',
-      null,
+      unusablePasswordHash,
       iso(-7200_000),
       iso(-86400_000 * 10),
       iso(-7200_000)

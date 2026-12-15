@@ -6,19 +6,19 @@ import { createTransport, type Transporter } from 'nodemailer';
  * SMTP is configured through the environment:
  *   SMTP_HOST   (required to enable delivery)
  *   SMTP_USER   (required to enable delivery)
- *   SMTP_PASS   (auth password, when the provider requires auth)
+ *   SMTP_PASS   (required: the transport always sends auth when a user is set)
  *   SMTP_PORT   (defaults to 587)
  *   SMTP_SECURE ("true"/"false"; defaults to true for port 465)
  *   SMTP_FROM   (optional From header; defaults to SMTP_USER)
  *   APP_URL     (optional absolute site origin used in emailed links)
  *
- * When SMTP_HOST/SMTP_USER are absent the API falls back to returning the
- * verification code / reset token as a local preview, so development without
- * an email provider still works.
+ * When SMTP is not fully configured the API falls back to returning the
+ * verification code / reset token as a local preview in development only,
+ * so development without an email provider still works.
  */
 
-export function isSmtpConfigured(): boolean {
-  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+export function isSmtpConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.SMTP_HOST?.trim() && env.SMTP_USER?.trim() && env.SMTP_PASS);
 }
 
 export function siteOrigin(): string {

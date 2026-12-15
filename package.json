@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/messagingLogic.test.ts",
+    "test": "tsx --test src/lib/messagingLogic.test.ts server/clientIp.test.ts server/mailer.test.ts server/db.seed.test.ts",
     "test:e2e": "node scripts/e2e-smoke.mjs",
     "test:smtp": "node scripts/smtp-delivery-test.mjs",
     "test:security": "node scripts/security-policy-test.mjs",
