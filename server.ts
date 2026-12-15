@@ -1,104 +1,125 @@
+import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import dotenv from 'dotenv';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { db, initDatabase } from './server/db';
-import { createApiRouter } from './server/api';
-import { broadcastToConversation, setupRealtimeServer } from './server/realtime';
+import { setupRealtimeServer, broadcastToConversation } from './server/realtime';
 import { setupLiveTranslateServer } from './server/geminiLive';
-import { resolveSafeUploadPath } from './server/security';
+import { createApiRouter } from './server/api';
+import { isProductionRuntime } from './server/env';
 
-dotenv.config();
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = isProductionRuntime();
+const DIST_DIR = path.resolve(process.cwd(), 'dist');
 
 async function startServer(): Promise<void> {
   initDatabase();
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
 
+  // Baseline security headers. TLS termination is expected at the reverse proxy
+  // in production; cookies are marked Secure when NODE_ENV=production.
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    next();
+  });
+
+  app.use('/api', express.json({ limit: '10mb' }));
   app.use('/api', createApiRouter());
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // Serve uploaded media files through the authorized API only.
+  // Raw /uploads is intentionally not exposed: every media read goes through
+  // /api/media/:assetId, which checks conversation membership and view-once state.
+
+  // Serve src/assets in dev only (for seeded image paths like /src/assets/images/...)
+  // In production the dist/ bundle is served instead; /src/assets would fall
+  // through to index.html and return HTML for asset requests.
+  if (!isProductionRuntime()) {
+    app.use('/src/assets', express.static(path.resolve(process.cwd(), 'src', 'assets')));
+  }
+
+  // In production serve the built frontend
+  if (IS_PROD && fs.existsSync(DIST_DIR)) {
+    app.use(express.static(DIST_DIR));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(DIST_DIR, 'index.html'));
+    });
+  }
 
   const server = http.createServer(app);
-  setupRealtimeServer(server);
+  const wss = setupRealtimeServer(server);
   setupLiveTranslateServer(server);
 
-  // Server-side Disappearing Message Expiration Worker (runs every 2 seconds)
-  // Strictly exempts any message recorded in message_saved_states (Keep Forever)
-  setInterval(() => {
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. Stop the existing SPIME process or set PORT.`);
+    } else {
+      console.error('[server error]', err);
+    }
+    process.exit(1);
+  });
+
+  // Render (and any container host) requires listening on all interfaces.
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`SPIME server running on http://0.0.0.0:${PORT}`);
+    if (!IS_PROD) {
+      console.log(`  API:      http://localhost:${PORT}/api`);
+      console.log(`  Frontend: run "npx vite" separately (proxied to :${PORT})`);
+    }
+  });
+
+  // Disappearing message expiration worker — runs every 5 seconds
+  const expirationWorker = setInterval(() => {
     try {
-      const nowIso = new Date().toISOString();
-      const expiredMessages = db
+      const now = new Date().toISOString();
+      const expired = db
         .prepare(
-          `SELECT m.id, m.conversation_id
-           FROM messages m
-           WHERE m.expires_at IS NOT NULL
-             AND m.expires_at <= ?
-             AND NOT EXISTS (SELECT 1 FROM message_saved_states s WHERE s.message_id = m.id)`
+          `SELECT m.id, m.conversation_id FROM messages m
+           WHERE m.expires_at IS NOT NULL AND m.expires_at <= ? AND m.is_deleted = 0
+             AND NOT EXISTS (SELECT 1 FROM message_saved_states ss WHERE ss.message_id = m.id)
+           LIMIT 50`
         )
-        .all(nowIso) as Array<{ id: string; conversation_id: string }>;
+        .all(now) as Array<{ id: string; conversation_id: string }>;
 
-      if (expiredMessages.length === 0) return;
-
-      for (const msg of expiredMessages) {
-        const atts = db
-          .prepare(
-            `SELECT a.media_asset_id, ma.storage_path
-             FROM message_attachments a
-             LEFT JOIN media_assets ma ON ma.id = a.media_asset_id
-             WHERE a.message_id = ?`
-          )
-          .all(msg.id) as Array<{ media_asset_id: string | null; storage_path: string | null }>;
-
-        for (const att of atts) {
-          if (att.storage_path) {
-            const safe = resolveSafeUploadPath(att.storage_path);
-            if (safe && fs.existsSync(safe)) {
-              fs.unlinkSync(safe);
-            }
-          }
-          if (att.media_asset_id) {
-            db.prepare('DELETE FROM media_assets WHERE id = ?').run(att.media_asset_id);
-          }
-        }
-
-        db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
+      for (const msg of expired) {
+        db.prepare("UPDATE messages SET is_deleted = 1, content = '', updated_at = ? WHERE id = ?").run(now, msg.id);
         broadcastToConversation(msg.conversation_id, 'message:expired', {
           id: msg.id,
           conversationId: msg.conversation_id,
         });
-        broadcastToConversation(msg.conversation_id, 'conversation:updated', {
-          conversationId: msg.conversation_id,
-        });
       }
     } catch (err) {
-      console.error('Expiration worker error:', err);
+      console.error('[expiration worker]', err);
     }
-  }, 2000);
+  }, 5000);
+  expirationWorker.unref();
 
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
-  const port = Number(process.env.PORT || 3000);
-  server.listen(port, '0.0.0.0', () => {
-    console.log(`SPIME server running on http://0.0.0.0:${port}`);
+  const shutdown = (signal: string) => {
+    console.log(`\n${signal} received, shutting down SPIME...`);
+    clearInterval(expirationWorker);
+    try {
+      wss.close();
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason: unknown) => {
+    console.error('[unhandledRejection]', reason);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start SPIME server:', err);
+  console.error('Server startup error:', err);
   process.exit(1);
 });
