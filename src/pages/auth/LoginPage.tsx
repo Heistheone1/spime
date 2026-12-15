@@ -38,9 +38,9 @@ export default function LoginPage() {
   const onSubmit = async (values: LoginFormValues) => {
     setServerError(null);
     try {
-      await login(values.identifier, values.password, values.remember);
+      const signedIn = await login(values.identifier, values.password, values.remember);
       toast({ type: 'success', title: 'Signed in to SPIME' });
-      navigate('/app/chats');
+      navigate(signedIn.email_verified ? '/app/chats' : '/verify-email');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to sign in');
     }
@@ -51,9 +51,9 @@ export default function LoginPage() {
     setValue('identifier', 'alex@spime.app');
     setValue('password', 'SpimeDemo!2026');
     try {
-      await login('alex@spime.app', 'SpimeDemo!2026', true);
+      const signedIn = await login('alex@spime.app', 'SpimeDemo!2026', true);
       toast({ type: 'success', title: 'Signed in as Alex Mercer' });
-      navigate('/app/chats');
+      navigate(signedIn.email_verified ? '/app/chats' : '/verify-email');
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to sign in');
     }

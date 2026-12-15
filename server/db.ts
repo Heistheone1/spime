@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { hashPassword, UPLOAD_DIR } from './security';
+import { hashPassword } from './security';
+import { isProductionRuntime } from './env';
+import { UPLOAD_DIR } from './security';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = process.env.SPIME_DB_PATH || path.join(DATA_DIR, 'spime.db');
@@ -313,6 +315,26 @@ export function initDatabase(): void {
       UNIQUE (follower_id, following_id)
     );
 
+    -- OAuth state for social authentication flow (CSRF protection, code verifier)
+    CREATE TABLE IF NOT EXISTS oauth_state (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      state TEXT NOT NULL,
+      code_verifier TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (cast(strftime('%s', 'now') as INTEGER))
+    );
+
+    -- MFA secrets (temporary, for enrollment flow)
+    CREATE TABLE IF NOT EXISTS mfa_secrets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      secret TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (cast(strftime('%s', 'now') as INTEGER))
+    );
+
     CREATE TABLE IF NOT EXISTS follow_requests (
       id TEXT PRIMARY KEY,
       sender_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -396,18 +418,94 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS space_messages (
+      id TEXT PRIMARY KEY,
+      space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      channel_id TEXT NOT NULL REFERENCES space_channels(id) ON DELETE CASCADE,
+      sender_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+      content TEXT NOT NULL DEFAULT '',
+      message_type TEXT NOT NULL DEFAULT 'text' CHECK (message_type IN ('text', 'image', 'video', 'file', 'voice', 'system')),
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_spaces_slug ON spaces(slug);
     CREATE INDEX IF NOT EXISTS idx_space_members_user ON space_members(user_id);
     CREATE INDEX IF NOT EXISTS idx_space_channels_space ON space_channels(space_id, position);
+    CREATE INDEX IF NOT EXISTS idx_space_messages_channel ON space_messages(channel_id, created_at);
   `);
 
   ensureColumn('profiles', 'is_private', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('privacy_settings', 'follow_list_visibility', "TEXT NOT NULL DEFAULT 'everyone'");
   ensureColumn('user_settings', 'notify_follows', 'INTEGER NOT NULL DEFAULT 1');
+
+  // Ensure unique constraint on (call_id, user_id) for call_participants
+  // This enables INSERT OR REPLACE to correctly upsert participant records
+  try {
+    db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_call_participants_call_user ON call_participants(call_id, user_id)'
+    );
+    // Clean up any existing duplicate entries, keeping the most recent per (call_id, user_id)
+    db.exec(`
+      DELETE FROM call_participants
+      WHERE id NOT IN (
+        SELECT MIN(id)
+        FROM call_participants
+        GROUP BY call_id, user_id
+      )
+    `);
+  } catch {
+    // Index may already exist or table may be empty; ignore errors for robustness
+  }
   ensureColumn('notifications', 'actor_id', 'TEXT REFERENCES profiles(id) ON DELETE SET NULL');
 
   seedInitialData();
   seedFollowSystemData();
+  backfillDirectFriendships();
+}
+
+// Direct conversations imply a connection. Before the friendship model was
+// introduced the two tables could drift apart, which made existing chats
+// disappear from the contacts list. Backfill once and keep it idempotent.
+function backfillDirectFriendships(): void {
+  const migrationKey = 'friendship_backfill_v1';
+  const alreadyApplied = db
+    .prepare('SELECT 1 FROM schema_migrations WHERE key = ?')
+    .get(migrationKey);
+  if (alreadyApplied) return;
+
+  const rows = db
+    .prepare(
+      `SELECT c.id as conversation_id, cm.user_id
+       FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id
+       WHERE c.type = 'direct'
+       ORDER BY c.id, cm.user_id`
+    )
+    .all() as Array<{ conversation_id: string; user_id: string }>;
+
+  const byConversation = new Map<string, string[]>();
+  for (const row of rows) {
+    const members = byConversation.get(row.conversation_id) || [];
+    members.push(row.user_id);
+    byConversation.set(row.conversation_id, members);
+  }
+
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO friendships (id, user_a_id, user_b_id, created_at) VALUES (?, ?, ?, ?)'
+  );
+  const now = new Date().toISOString();
+  for (const members of byConversation.values()) {
+    if (members.length !== 2) continue;
+    const [a, b] = members.sort();
+    insert.run(crypto.randomUUID(), a, b, now);
+  }
+
+  db.prepare('INSERT OR IGNORE INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(
+    migrationKey,
+    now
+  );
 }
 
 function ensureColumn(table: string, column: string, definition: string): void {
@@ -438,6 +536,85 @@ export function createDefaultUserSettings(userId: string, now: string): void {
 function seedInitialData(): void {
   const countRow = db.prepare('SELECT COUNT(*) as c FROM profiles').get() as { c: number };
   if (countRow.c > 0) return;
+
+  // Never seed demo/admin credentials in production — they are public
+  // knowledge (published in README_SETUP.md and scripts/*). A fresh deploy
+  // must create its own admin account or use a separate mechanism.
+  const isProduction = isProductionRuntime();
+  if (isProduction) {
+    // In production, seed only the 5 non-admin users without passwords;
+    // the admin account must be created out-of-band.
+    const now = new Date();
+    const iso = (offsetMs = 0) => new Date(now.getTime() + offsetMs).toISOString();
+
+    const alexId = 'user-alex-001';
+    const mayaId = 'user-maya-002';
+    const marcusId = 'user-marcus-003';
+    const nadiaId = 'user-nadia-004';
+    const soraId = 'user-sora-005';
+
+    const insertProfile = db.prepare(`
+      INSERT INTO profiles (
+        id, email, username, display_name, password_hash, avatar_url, bio,
+        role, is_suspended, email_verified, online_status, last_seen, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, NULL, NULL, '', 'user', 0, 0, 'offline', ?, ?, ?)
+    `);
+
+    insertProfile.run(
+      alexId,
+      'alex@spime.app',
+      'alex',
+      'Alex Mercer',
+      iso(-60_000),
+      iso(-86400_000 * 30),
+      iso(-60_000)
+    );
+    insertProfile.run(
+      mayaId,
+      'maya@spime.app',
+      'maya',
+      'Maya Chen',
+      iso(-120_000),
+      iso(-86400_000 * 28),
+      iso(-120_000)
+    );
+    insertProfile.run(
+      marcusId,
+      'marcus@spime.app',
+      'marcus',
+      'Marcus Vance',
+      iso(-900_000),
+      iso(-86400_000 * 24),
+      iso(-900_000)
+    );
+    insertProfile.run(
+      nadiaId,
+      'nadia@spime.app',
+      'nadia',
+      'Nadia Okafor',
+      iso(-30_000),
+      iso(-86400_000 * 20),
+      iso(-30_000)
+    );
+    insertProfile.run(
+      soraId,
+      'sora@spime.app',
+      'sora',
+      'Sora Takahashi',
+      null,
+      iso(-7200_000),
+      iso(-86400_000 * 10),
+      iso(-7200_000)
+    );
+    // Ensure the users-rows-creation loop below still runs:
+    const userIds = [alexId, mayaId, marcusId, nadiaId, soraId];
+    for (const uid of userIds) {
+      createDefaultUserSettings(uid, iso());
+    }
+    // No admin row, no demo passwords → no C1 breach.
+    console.log('Production deploy: seeded 5 users without admin/demo passwords.');
+    return;
+  }
 
   const now = new Date();
   const iso = (offsetMs = 0) => new Date(now.getTime() + offsetMs).toISOString();

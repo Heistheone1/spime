@@ -10,6 +10,7 @@ interface AuthContextValue {
   sessionId: string | null;
   wsToken: string | null;
   loading: boolean;
+  token: string | null;
   refreshMe: () => Promise<void>;
   login: (identifier: string, password: string, remember?: boolean) => Promise<UserProfile>;
   register: (payload: {
@@ -18,7 +19,7 @@ interface AuthContextValue {
     email: string;
     password: string;
     accept_terms: boolean;
-  }) => Promise<{ user: UserProfile; verificationCodePreview?: string }>;
+  }) => Promise<{ user: UserProfile; verificationCodePreview?: string; emailSent?: boolean }>;
   logout: () => Promise<void>;
 }
 
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionId, setSessionId] = React.useState<string | null>(null);
   const [wsToken, setWsToken] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [token, setToken] = React.useState<string | null>(null);
   const { setTheme } = useTheme();
 
   const refreshMe = React.useCallback(async () => {
@@ -59,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (res.token) {
         setInMemoryToken(res.token);
         setWsToken(res.token);
+        setToken(res.token);
       }
       if (res.settings?.theme) {
         setTheme(res.settings.theme);
@@ -86,6 +89,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         json: { identifier, password, remember },
       });
       setInMemoryToken(res.token);
+      setToken(res.token);
+      setWsToken(res.token);
       await refreshMe();
       return res.user;
     },
@@ -100,7 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password: string;
       accept_terms: boolean;
     }) => {
-      const res = await apiFetch<{ user: UserProfile; token: string; verificationCodePreview?: string }>(
+      const res = await apiFetch<{ user: UserProfile; token: string; verificationCodePreview?: string; emailSent?: boolean }>(
         '/api/auth/register',
         {
           method: 'POST',
@@ -108,8 +113,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       );
       setInMemoryToken(res.token);
+      setToken(res.token);
+      setWsToken(res.token);
       await refreshMe();
-      return { user: res.user, verificationCodePreview: res.verificationCodePreview };
+      return { user: res.user, verificationCodePreview: res.verificationCodePreview, emailSent: res.emailSent };
     },
     [refreshMe]
   );
@@ -119,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } finally {
       setInMemoryToken(null);
+      setToken(null);
       setWsToken(null);
       setUser(null);
       setSettings(null);
@@ -136,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sessionId,
         wsToken,
         loading,
+        token,
         refreshMe,
         login,
         register,

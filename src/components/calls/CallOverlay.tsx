@@ -40,6 +40,23 @@ import { cn } from '../../lib/utils';
 
 type RightDrawerTab = 'participants' | 'chat' | 'effects';
 
+// Development-only LiveKit diagnostics (never exposed in production).
+// Gated by import.meta.env.DEV so it is stripped from production builds.
+interface CallDiagnostics {
+  micPermission: 'granted' | 'denied' | 'prompt' | 'unknown';
+  micPermissionTimestamp: number | null;
+  localAudioTrack: 'none' | 'publishing' | 'published' | 'failed';
+  localAudioEnabled: boolean | null;
+  localAudioMuted: boolean | null;
+  remoteAudioTracks: number;
+  remoteAudioSubscribed: number;
+  remoteAudioPlaying: number;
+  audioErrors: string[];
+  reconnectionCount: number;
+  roomState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unknown';
+  lastEvent: string | null;
+}
+
 export function CallOverlay() {
   const { user } = useAuth();
   const { incomingCall, setIncomingCall, activeCall, setActiveCall, sendSignal, subscribe } = useRealtime();
@@ -65,6 +82,24 @@ export function CallOverlay() {
   const [selectedCamId, setSelectedCamId] = React.useState('');
   const [chatText, setChatText] = React.useState('');
   const [sendingChat, setSendingChat] = React.useState(false);
+
+  // Development-only call diagnostics
+  const [callDiagnostics, setCallDiagnostics] = React.useState<CallDiagnostics>({
+    micPermission: 'unknown',
+    micPermissionTimestamp: null,
+    localAudioTrack: 'none',
+    localAudioEnabled: null,
+    localAudioMuted: null,
+    remoteAudioTracks: 0,
+    remoteAudioSubscribed: 0,
+    remoteAudioPlaying: 0,
+    audioErrors: [],
+    reconnectionCount: 0,
+    roomState: 'disconnected',
+    lastEvent: null,
+  });
+
+  const isDev = import.meta.env.DEV;
 
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const remoteVideoRef = React.useRef<HTMLVideoElement | null>(null);
@@ -94,13 +129,37 @@ export function CallOverlay() {
     refetchInterval: 4000,
   });
 
+  // Authoritative call timer: elapsed time computed from server-set startedAt,
+  // never reset by reconnects or component rerenders. Only counts while status is 'connected'.
   React.useEffect(() => {
     if (!activeCall) {
       setElapsed(0);
       setScreenSharing(false);
       return;
     }
-    const id = setInterval(() => setElapsed((s) => s + 1), 1000);
+
+    // Only count time once both participants have connected
+    if (activeCall.status !== 'connected') {
+      setElapsed(0);
+      return;
+    }
+
+    const started = activeCall.startedAt ? new Date(activeCall.startedAt).getTime() : null;
+    if (!started) {
+      setElapsed(0);
+      return;
+    }
+
+    const id = setInterval(() => {
+      const nowMs = Date.now();
+      const elapsedSeconds = Math.max(0, Math.floor((nowMs - started) / 1000));
+      setElapsed(elapsedSeconds);
+    }, 1000);
+
+    // Initial calculation
+    const initialElapsed = Math.max(0, Math.floor((Date.now() - started) / 1000));
+    setElapsed(initialElapsed);
+
     return () => clearInterval(id);
   }, [activeCall]);
 
@@ -120,7 +179,28 @@ export function CallOverlay() {
         });
       })
       .catch(() => {});
-  }, [activeCall?.callId]);
+
+    // Check microphone permission (development diagnostics only)
+    if (isDev && navigator.permissions) {
+      void navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((status) => {
+          setCallDiagnostics((prev) => ({
+            ...prev,
+            micPermission: status.state as CallDiagnostics['micPermission'],
+            micPermissionTimestamp: Date.now(),
+          }));
+          status.onchange = () => {
+            setCallDiagnostics((prev) => ({
+              ...prev,
+              micPermission: status.state as CallDiagnostics['micPermission'],
+              micPermissionTimestamp: Date.now(),
+            }));
+          };
+        })
+        .catch(() => {});
+    }
+  }, [activeCall?.callId, isDev]);
 
   // Initialize media + LiveKit/WebRTC signaling
   React.useEffect(() => {
@@ -187,17 +267,150 @@ export function CallOverlay() {
         if (tokenRes.mode === 'livekit' && tokenRes.url && tokenRes.token) {
           const room = new Room();
           livekitRoomRef.current = room;
-          room.on(RoomEvent.Connected, () => setConnectionLabel('LiveKit encrypted media connected'));
-          room.on(RoomEvent.Reconnecting, () => setConnectionLabel('Reconnecting...'));
+          room.on(RoomEvent.Connected, () => {
+            setConnectionLabel('LiveKit encrypted media connected');
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                roomState: 'connected',
+                lastEvent: 'RoomEvent.Connected',
+              }));
+            }
+          });
+          room.on(RoomEvent.Reconnecting, () => {
+            setConnectionLabel('Reconnecting...');
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                roomState: 'reconnecting',
+                reconnectionCount: prev.reconnectionCount + 1,
+                lastEvent: 'RoomEvent.Reconnecting',
+              }));
+            }
+          });
+          room.on(RoomEvent.Reconnected, () => {
+            setConnectionLabel('LiveKit media reconnected');
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                roomState: 'connected',
+                lastEvent: 'RoomEvent.Reconnected',
+              }));
+            }
+          });
+          room.on(RoomEvent.Disconnected, () => {
+            setConnectionLabel('LiveKit media disconnected');
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                roomState: 'disconnected',
+                lastEvent: 'RoomEvent.Disconnected',
+              }));
+            }
+          });
+          room.on(RoomEvent.TrackPublished, (publication) => {
+            const track = publication.track;
+            if (!track || track.kind !== 'audio') return;
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                localAudioTrack: 'published',
+                localAudioMuted: track.isMuted ?? null,
+                lastEvent: `RoomEvent.TrackPublished:${track.sid}`,
+              }));
+              // Monitor track mute changes
+              track.addListener('muted', () => {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  localAudioMuted: true,
+                  lastEvent: 'audio.track.muted',
+                }));
+              });
+              track.addListener('unmuted', () => {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  localAudioMuted: false,
+                  lastEvent: 'audio.track.unmuted',
+                }));
+              });
+            }
+          });
+          room.on(RoomEvent.TrackUnpublished, (publication) => {
+            const track = publication.track;
+            if (!track || track.kind !== 'audio') return;
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                localAudioTrack: 'none',
+                localAudioMuted: null,
+                lastEvent: `RoomEvent.TrackUnpublished:${track.sid}`,
+              }));
+            }
+          });
+          room.on(RoomEvent.TrackUnpublished, (publication) => {
+            const track = publication.track;
+            if (!track || track.kind !== 'audio') return;
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                localAudioTrack: 'none',
+                localAudioEnabled: null,
+                localAudioMuted: null,
+                lastEvent: `RoomEvent.TrackUnpublished:${track.sid}`,
+              }));
+            }
+          });
           room.on(RoomEvent.TrackSubscribed, (track) => {
-            if (track.kind === 'video' && remoteVideoRef.current) {
-              track.attach(remoteVideoRef.current);
+            if (track.kind === 'audio') {
+              if (isDev) {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  remoteAudioSubscribed: prev.remoteAudioSubscribed + 1,
+                  lastEvent: `RoomEvent.TrackSubscribed:${track.sid}`,
+                }));
+              }
+              if (remoteVideoRef.current) {
+                track.attach(remoteVideoRef.current);
+              }
+            }
+          });
+          room.on(RoomEvent.TrackUnsubscribed, (track) => {
+            if (track.kind === 'audio' && isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                remoteAudioSubscribed: Math.max(0, prev.remoteAudioSubscribed - 1),
+                lastEvent: `RoomEvent.TrackUnsubscribed:${track.sid}`,
+              }));
+            }
+          });
+          room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+            if (isDev) {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                lastEvent: `ActiveSpeakersChanged:${speakers.join(',')}`,
+              }));
             }
           });
           await room.connect(tokenRes.url, tokenRes.token);
+          if (isDev) {
+            setCallDiagnostics((prev) => ({
+              ...prev,
+              roomState: 'connecting',
+              lastEvent: 'room.connect()',
+            }));
+          }
           if (outboundStream) {
             for (const track of outboundStream.getTracks()) {
               await room.localParticipant.publishTrack(track);
+              if (isDev && track.kind === 'audio') {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  localAudioTrack: 'publishing',
+                  localAudioEnabled: track.enabled,
+                  localAudioMuted: !track.enabled,
+                  lastEvent: `localParticipant.publishTrack:${track.kind}`,
+                }));
+              }
             }
           }
         } else {
@@ -222,6 +435,26 @@ export function CallOverlay() {
             if (remoteVideoRef.current && ev.streams[0]) {
               remoteVideoRef.current.srcObject = ev.streams[0];
             }
+            if (isDev && ev.track?.kind === 'audio') {
+              setCallDiagnostics((prev) => ({
+                ...prev,
+                remoteAudioTracks: prev.remoteAudioTracks + 1,
+                remoteAudioPlaying: prev.remoteAudioPlaying + 1,
+                lastEvent: `pc.ontrack:${ev.track.kind}`,
+              }));
+              ev.track.addEventListener('enabled', () => {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  lastEvent: 'webrtc.remote.audio.enabled',
+                }));
+              });
+              ev.track.addEventListener('disabled', () => {
+                setCallDiagnostics((prev) => ({
+                  ...prev,
+                  lastEvent: 'webrtc.remote.audio.disabled',
+                }));
+              });
+            }
           };
 
           pc.onconnectionstatechange = () => {
@@ -242,8 +475,18 @@ export function CallOverlay() {
             setConnectionLabel('WebRTC ready');
           }
         }
-      } catch {
-        setConnectionLabel('Local studio preview');
+      } catch (err) {
+        // A failed media connection must never look like a healthy call:
+        // surface it in the console and label the state honestly.
+        console.error('[call] media connection failed', err);
+        setConnectionLabel('Connection failed — local preview only');
+        if (isDev) {
+          setCallDiagnostics((prev) => ({
+            ...prev,
+            audioErrors: [...prev.audioErrors, String(err ?? 'unknown error')].slice(-10),
+            lastEvent: 'media.connection.failed',
+          }));
+        }
       }
     }
 
@@ -285,6 +528,22 @@ export function CallOverlay() {
       peerConnRef.current = null;
       void livekitRoomRef.current?.disconnect();
       livekitRoomRef.current = null;
+      if (isDev) {
+        setCallDiagnostics({
+          micPermission: 'unknown',
+          micPermissionTimestamp: null,
+          localAudioTrack: 'none',
+          localAudioEnabled: null,
+          localAudioMuted: null,
+          remoteAudioTracks: 0,
+          remoteAudioSubscribed: 0,
+          remoteAudioPlaying: 0,
+          audioErrors: [],
+          reconnectionCount: 0,
+          roomState: 'disconnected',
+          lastEvent: 'cleanup',
+        });
+      }
     };
   }, [activeCall?.callId, facingMode, selectedMicId, selectedCamId]);
 
@@ -434,7 +693,7 @@ export function CallOverlay() {
               <PhoneOff className="h-3.5 w-3.5" />
               Decline
             </Button>
-            <Button size="sm" className="flex-1" onClick={handleAcceptIncoming}>
+            <Button size="sm" data-accept className="flex-1" onClick={handleAcceptIncoming}>
               <Phone className="h-3.5 w-3.5" />
               Accept
             </Button>
@@ -1007,6 +1266,28 @@ export function CallOverlay() {
           </div>
         </div>
       )}
+
+      {/* Development-only LiveKit diagnostics panel */}
+      {isDev && activeCall && (
+        <details className="mt-4 p-3 bg-[#0D0D13]/50 border border-[#8B5CF6]/20 rounded-lg text-xs text-[#A1A1B5]">
+          <summary className="cursor-pointer font-mono text-[#C4B5FD]">LiveKit Call Diagnostics</summary>
+          <div className="mt-2 space-y-1 font-mono text-[10px]">
+            <div><span className="text-[#8B5CF6]">roomState:</span> {callDiagnostics.roomState}</div>
+            <div><span className="text-[#8B5CF6]">micPermission:</span> {callDiagnostics.micPermission}</div>
+            <div><span className="text-[#8B5CF6]">localAudioTrack:</span> {callDiagnostics.localAudioTrack}</div>
+            <div><span className="text-[#8B5CF6]">localAudioEnabled:</span> {String(callDiagnostics.localAudioEnabled)}</div>
+            <div><span className="text-[#8B5CF6]">localAudioMuted:</span> {String(callDiagnostics.localAudioMuted)}</div>
+            <div><span className="text-[#8B5CF6]">remoteAudioTracks:</span> {callDiagnostics.remoteAudioTracks}</div>
+            <div><span className="text-[#8B5CF6]">remoteAudioSubscribed:</span> {callDiagnostics.remoteAudioSubscribed}</div>
+            <div><span className="text-[#8B5CF6]">reconnectionCount:</span> {callDiagnostics.reconnectionCount}</div>
+            {callDiagnostics.audioErrors.length > 0 && (
+              <div><span className="text-[#EF4444]">audioErrors:</span> {callDiagnostics.audioErrors.join('; ')}</div>
+            )}
+            <div><span className="text-[#8B5CF6]">lastEvent:</span> {callDiagnostics.lastEvent}</div>
+          </div>
+        </details>
+      )}
+
     </>
   );
 }

@@ -18,7 +18,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import type { SpaceSummary, SpaceMember, SpaceSection, SpaceChannel, MessageItem } from '../../lib/types';
+import type {
+  SpaceSummary,
+  SpaceMember,
+  SpaceSection,
+  SpaceChannel,
+  MessageItem,
+  UserProfile,
+} from '../../lib/types';
+import { useRealtime } from '../../context/RealtimeContext';
+import { useAuth } from '../../context/AuthContext';
 import { Avatar } from '../../components/ui/Avatar';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
@@ -33,6 +42,8 @@ export default function SpacesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { user } = useAuth();
+  const { subscribe } = useRealtime();
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [discoverOpen, setDiscoverOpen] = React.useState(false);
@@ -51,6 +62,7 @@ export default function SpacesPage() {
   const [newChanTopic, setNewChanTopic] = React.useState('');
 
   const [messageText, setMessageText] = React.useState('');
+  const [inviteSelection, setInviteSelection] = React.useState<string[]>([]);
 
   const spacesQuery = useQuery({
     queryKey: ['spaces'],
@@ -73,11 +85,33 @@ export default function SpacesPage() {
   const activeChannel = channels.find((c) => c.id === channelId) || channels[0] || null;
 
   const messagesQuery = useQuery({
-    queryKey: ['space-messages', activeChannel?.id],
-    queryFn: () => apiFetch<{ messages: MessageItem[] }>(`/api/conversations/${activeChannel!.id}/messages?limit=40`),
-    enabled: Boolean(activeChannel?.id),
-    refetchInterval: 3000,
+    queryKey: ['space-messages', spaceId, activeChannel?.id],
+    queryFn: () =>
+      apiFetch<{ messages: MessageItem[] }>(
+        `/api/spaces/${spaceId}/channels/${activeChannel!.id}/messages?limit=60`
+      ),
+    enabled: Boolean(spaceId && activeChannel?.id),
+    refetchInterval: 15000,
   });
+
+  const inviteCandidatesQuery = useQuery({
+    queryKey: ['contacts'],
+    queryFn: () => apiFetch<{ contacts: UserProfile[] }>('/api/contacts'),
+    enabled: inviteModalOpen,
+  });
+
+  React.useEffect(() => {
+    return subscribe((event, payload) => {
+      if (!event.startsWith('space:') || !spaceId) return;
+      if (payload.spaceId && payload.spaceId !== spaceId) return;
+      void queryClient.invalidateQueries({ queryKey: ['space-detail', spaceId] });
+      if (activeChannel?.id) {
+        void queryClient.invalidateQueries({
+          queryKey: ['space-messages', spaceId, activeChannel.id],
+        });
+      }
+    });
+  }, [subscribe, queryClient, spaceId, activeChannel?.id]);
 
   const handleCreateSpace = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,16 +169,55 @@ export default function SpacesPage() {
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeChannel || !messageText.trim()) return;
+    if (!spaceId || !activeChannel || !messageText.trim()) return;
     try {
-      await apiFetch(`/api/conversations/${activeChannel.id}/messages`, {
+      await apiFetch(`/api/spaces/${spaceId}/channels/${activeChannel.id}/messages`, {
         method: 'POST',
         json: { content: messageText.trim(), message_type: 'text' },
       });
       setMessageText('');
-      void queryClient.invalidateQueries({ queryKey: ['space-messages', activeChannel.id] });
+      void queryClient.invalidateQueries({
+        queryKey: ['space-messages', spaceId, activeChannel.id],
+      });
     } catch (err) {
       toast({ type: 'error', title: err instanceof Error ? err.message : 'Send failed' });
+    }
+  };
+
+  const handleInviteMembers = async () => {
+    if (!spaceId || inviteSelection.length === 0) return;
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ added: string[] }>(`/api/spaces/${spaceId}/members`, {
+        method: 'POST',
+        json: { userIds: inviteSelection },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['space-detail', spaceId] });
+      setInviteModalOpen(false);
+      setInviteSelection([]);
+      toast({
+        type: 'success',
+        title:
+          res.added.length > 0
+            ? `${res.added.length} member${res.added.length === 1 ? '' : 's'} added`
+            : 'No new members added',
+      });
+    } catch (err) {
+      toast({ type: 'error', title: err instanceof Error ? err.message : 'Invite failed' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string, name: string) => {
+    if (!spaceId) return;
+    if (!window.confirm(`Remove ${name} from this Space?`)) return;
+    try {
+      await apiFetch(`/api/spaces/${spaceId}/members/${memberId}`, { method: 'DELETE' });
+      await queryClient.invalidateQueries({ queryKey: ['space-detail', spaceId] });
+      toast({ type: 'success', title: `${name} removed from the Space` });
+    } catch (err) {
+      toast({ type: 'error', title: err instanceof Error ? err.message : 'Remove failed' });
     }
   };
 
@@ -203,10 +276,7 @@ export default function SpacesPage() {
               <button
                 key={s.id}
                 type="button"
-                onClick={() => {
-                  const defaultChan = channels[0]?.id;
-                  navigate(`/app/spaces/${s.id}${defaultChan ? `/${defaultChan}` : ''}`);
-                }}
+                onClick={() => navigate(`/app/spaces/${s.id}`)}
                 title={s.name}
                 className={cn(
                   'h-12 w-12 rounded-2xl flex items-center justify-center font-display font-bold text-sm transition-all duration-200 cursor-pointer relative group',
@@ -360,7 +430,7 @@ export default function SpacesPage() {
                   <div className="flex items-center gap-3 text-xs text-[#71718A]">
                     <span className="inline-flex items-center gap-1">
                       <Users className="h-3.5 w-3.5" />
-                      {members.length} members
+                      {members.length} {members.length === 1 ? 'member' : 'members'}
                     </span>
                     {activeSpace?.my_role === 'owner' && (
                       <button
@@ -411,18 +481,26 @@ export default function SpacesPage() {
                       )}
                     </div>
 
-                    <form onSubmit={handleSendMessage} className="p-4 border-t border-[#11111B]/8 dark:border-white/[0.08] flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={messageText}
-                        onChange={(e) => setMessageText(e.target.value)}
-                        placeholder={`Message #${activeChannel.name}...`}
-                        className="flex-1 h-11 px-4 rounded-xl text-sm bg-[#F6F6FA] dark:bg-[#15151E] border border-[#11111B]/8 dark:border-white/[0.08] text-[#11111B] dark:text-[#F5F5FA] placeholder:text-[#71718A] focus:outline-none focus:border-[#8B5CF6]"
-                      />
-                      <Button type="submit" disabled={!messageText.trim()} className="h-11 px-5">
-                        <Send className="h-4 w-4" />
-                      </Button>
-                    </form>
+                    {activeChannel.channel_type === 'announcement' &&
+                    activeSpace?.my_role !== 'owner' &&
+                    activeSpace?.my_role !== 'admin' ? (
+                      <div className="p-4 border-t border-[#11111B]/8 dark:border-white/[0.08] text-center text-xs text-[#71718A] dark:text-[#717184]">
+                        Only Space admins can post announcements.
+                      </div>
+                    ) : (
+                      <form onSubmit={handleSendMessage} className="p-4 border-t border-[#11111B]/8 dark:border-white/[0.08] flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={messageText}
+                          onChange={(e) => setMessageText(e.target.value)}
+                          placeholder={`Message #${activeChannel.name}...`}
+                          className="flex-1 h-11 px-4 rounded-xl text-sm bg-[#F6F6FA] dark:bg-[#15151E] border border-[#11111B]/8 dark:border-white/[0.08] text-[#11111B] dark:text-[#F5F5FA] placeholder:text-[#71718A] focus:outline-none focus:border-[#8B5CF6]"
+                        />
+                        <Button type="submit" disabled={!messageText.trim()} className="h-11 px-5">
+                          <Send className="h-4 w-4" />
+                        </Button>
+                      </form>
+                    )}
                   </>
                 )}
               </>
@@ -440,18 +518,126 @@ export default function SpacesPage() {
             </p>
             <ul className="space-y-2">
               {members.map((m) => (
-                <li key={m.user_id} className="flex items-center gap-2.5">
+                <li key={m.user_id} className="flex items-center gap-2.5 group">
                   <Avatar src={m.avatar_url} name={m.display_name} size="xs" status={m.online_status} showStatus />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium text-[#11111B] dark:text-[#F5F5FA] truncate">{m.display_name}</p>
                     <p className="text-[10px] text-[#71718A] capitalize">{m.role}</p>
                   </div>
+                  {(activeSpace.my_role === 'owner' || activeSpace.my_role === 'admin') &&
+                    m.user_id !== user?.id &&
+                    m.role !== 'owner' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveMember(m.user_id, m.display_name)}
+                        title={`Remove ${m.display_name}`}
+                        aria-label={`Remove ${m.display_name} from this Space`}
+                        className="h-6 w-6 rounded-md flex items-center justify-center text-[#71718A] opacity-0 group-hover:opacity-100 hover:text-[#EF4444] hover:bg-[#EF4444]/10 transition-all cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                 </li>
               ))}
             </ul>
           </aside>
         </div>
       )}
+
+      {/* Invite Members Modal */}
+      <Modal
+        open={inviteModalOpen}
+        onClose={() => {
+          setInviteModalOpen(false);
+          setInviteSelection([]);
+        }}
+        title={`Invite members to ${activeSpace?.name || 'this Space'}`}
+        description="Choose connections from your contacts. They receive a notification and appear in the member list immediately."
+      >
+        <div className="space-y-4">
+          {inviteCandidatesQuery.isLoading ? (
+            <LoadingState label="Loading contacts..." />
+          ) : inviteCandidatesQuery.isError ? (
+            <ErrorState
+              title="Could not load contacts"
+              onRetry={() => void inviteCandidatesQuery.refetch()}
+            />
+          ) : (
+            (() => {
+              const memberIds = new Set(members.map((m) => m.user_id));
+              const candidates = (inviteCandidatesQuery.data?.contacts || []).filter(
+                (contact) => !memberIds.has(contact.id)
+              );
+              if (candidates.length === 0) {
+                return (
+                  <EmptyState
+                    icon={<Users className="h-5 w-5" />}
+                    title="Everyone is already here"
+                    description="All of your connections are already members of this Space. Add new connections from the Contacts page to invite them."
+                  />
+                );
+              }
+              return (
+                <ul className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                  {candidates.map((contact) => {
+                    const selected = inviteSelection.includes(contact.id);
+                    return (
+                      <li key={contact.id}>
+                        <label
+                          className={cn(
+                            'flex items-center gap-3 p-2.5 rounded-xl border cursor-pointer transition-colors',
+                            selected
+                              ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
+                              : 'border-[#11111B]/8 dark:border-white/[0.08] hover:bg-[#F0EFF7] dark:hover:bg-[#1D1D28]'
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() =>
+                              setInviteSelection((prev) =>
+                                selected ? prev.filter((id) => id !== contact.id) : [...prev, contact.id]
+                              )
+                            }
+                            className="h-4 w-4 accent-[#7C3AED]"
+                          />
+                          <Avatar src={contact.avatar_url} name={contact.display_name} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium truncate">{contact.display_name}</p>
+                            <p className="text-[11px] text-[#71718A] dark:text-[#717184] truncate">
+                              @{contact.username}
+                            </p>
+                          </div>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()
+          )}
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setInviteModalOpen(false);
+                setInviteSelection([]);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleInviteMembers()}
+              loading={submitting}
+              disabled={inviteSelection.length === 0}
+            >
+              <UserPlus className="h-4 w-4" />
+              Add {inviteSelection.length > 0 ? inviteSelection.length : ''} member
+              {inviteSelection.length === 1 ? '' : 's'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Create Space Modal */}
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create a Space" description="Spaces are organized communities for your projects, teams, and interests.">
@@ -502,15 +688,26 @@ export default function SpacesPage() {
                 </div>
                 <Button
                   size="sm"
+                  variant={s.is_member ? 'secondary' : 'primary'}
                   onClick={async () => {
-                    await apiFetch(`/api/spaces/${s.id}/join`, { method: 'POST' });
-                    await queryClient.invalidateQueries({ queryKey: ['spaces'] });
-                    setDiscoverOpen(false);
-                    navigate(`/app/spaces/${s.id}`);
-                    toast({ type: 'success', title: `Joined ${s.name}` });
+                    try {
+                      if (!s.is_member) {
+                        await apiFetch(`/api/spaces/${s.id}/join`, { method: 'POST' });
+                        toast({ type: 'success', title: `Joined ${s.name}` });
+                      }
+                      await queryClient.invalidateQueries({ queryKey: ['spaces'] });
+                      await queryClient.invalidateQueries({ queryKey: ['spaces-discover'] });
+                      setDiscoverOpen(false);
+                      navigate(`/app/spaces/${s.id}`);
+                    } catch (err) {
+                      toast({
+                        type: 'error',
+                        title: err instanceof Error ? err.message : 'Unable to join space',
+                      });
+                    }
                   }}
                 >
-                  Join Space
+                  {s.is_member ? 'Open' : 'Join Space'}
                 </Button>
               </div>
             ))}

@@ -99,6 +99,7 @@ test('groupMessagesByDate groups chronologically by day', () => {
     sender_name: 'Alex',
     sender_username: 'alex',
     sender_avatar: null,
+    reply_preview: null,
     reply_to_id: null,
     forwarded_from_id: null,
     content: 'hi',

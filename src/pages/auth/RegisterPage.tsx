@@ -69,7 +69,9 @@ export default function RegisterPage() {
         accept_terms: values.accept_terms,
       });
       toast({ type: 'success', title: 'Account created' });
-      navigate('/verify-email', { state: { codePreview: res.verificationCodePreview } });
+      navigate('/verify-email', {
+        state: { codePreview: res.verificationCodePreview, deliveryFailed: res.emailSent === false },
+      });
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to create account');
     }

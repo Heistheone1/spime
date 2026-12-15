@@ -2,6 +2,9 @@ export type UserRole = 'user' | 'admin';
 export type OnlineStatus = 'online' | 'away' | 'offline';
 export type ThemeMode = 'dark' | 'light' | 'system';
 
+// Internationalization types
+export type LanguageCode = 'en' | 'ar' | 'zh' | 'fr' | 'de' | 'ja' | 'ko' | 'ru' | 'es' | 'pt' | 'it' | 'nl' | 'vi' | 'tr' | 'pl' | 'th';
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -41,11 +44,12 @@ export interface PrivacySettings {
   last_seen_visibility: 'everyone' | 'contacts' | 'nobody';
   avatar_visibility: 'everyone' | 'contacts' | 'nobody';
   bio_visibility: 'everyone' | 'contacts' | 'nobody';
-  follow_list_visibility?: 'everyone' | 'followers' | 'nobody';
   read_receipts: boolean;
   typing_indicators: boolean;
   who_can_contact: 'everyone' | 'contacts';
   who_can_add_groups: 'everyone' | 'contacts';
+  follow_list_visibility: 'everyone' | 'followers' | 'nobody';
+  is_private?: boolean;
 }
 
 export interface ConversationMemberInfo {
@@ -102,12 +106,6 @@ export interface MessageItem {
   sender_username: string;
   sender_avatar: string | null;
   reply_to_id: string | null;
-  reply_preview?: {
-    id: string;
-    sender_name: string;
-    content: string;
-    message_type: string;
-  } | null;
   forwarded_from_id: string | null;
   content: string;
   message_type: 'text' | 'image' | 'video' | 'file' | 'voice' | 'system' | 'call';
@@ -121,6 +119,7 @@ export interface MessageItem {
   reactions: MessageReaction[];
   saved_state: MessageSavedState | null;
   receipt_status: 'sent' | 'delivered' | 'read';
+  reply_preview: { sender_name: string; content: string } | null;
 }
 
 export interface ConversationSummary {
@@ -215,48 +214,6 @@ export interface ModerationReportItem {
   created_at: string;
 }
 
-export const DISAPPEARING_PRESETS = [
-  { seconds: 0, label: 'Off', shortLabel: 'Off' },
-  { seconds: 10, label: '10 seconds', shortLabel: '10s' },
-  { seconds: 60, label: '1 minute', shortLabel: '1m' },
-  { seconds: 3600, label: '1 hour', shortLabel: '1h' },
-  { seconds: 86400, label: '24 hours', shortLabel: '24h' },
-  { seconds: 604800, label: '7 days', shortLabel: '7d' },
-  { seconds: 2592000, label: '30 days', shortLabel: '30d' },
-] as const;
-
-export type MediaCategoryFilter = 'all' | 'photos' | 'videos' | 'documents' | 'voice' | 'links';
-
-export interface MediaLibraryAttachment {
-  id: string;
-  message_id: string;
-  conversation_id: string;
-  conversation_name: string;
-  conversation_type: 'direct' | 'group';
-  sender_id: string | null;
-  sender_name: string;
-  sender_username: string;
-  file_name: string;
-  mime_type: string;
-  file_size: number;
-  url: string;
-  duration_seconds: number | null;
-  waveform: number[] | null;
-  created_at: string;
-}
-
-export interface MediaLibraryLink {
-  message_id: string;
-  conversation_id: string;
-  conversation_name: string;
-  conversation_type: 'direct' | 'group';
-  sender_name: string;
-  sender_username: string;
-  content: string;
-  urls: string[];
-  created_at: string;
-}
-
 export interface ChatPreferences {
   bubbleStyle: 'rounded' | 'elevated' | 'minimal';
   density: 'comfortable' | 'compact';
@@ -310,7 +267,6 @@ export interface FollowRequestItem {
   receiver?: UserProfile;
 }
 
-
 export interface SpaceSummary {
   id: string;
   name: string;
@@ -324,6 +280,7 @@ export interface SpaceSummary {
   owner_id: string;
   members_count?: number;
   my_role?: 'owner' | 'admin' | 'moderator' | 'member' | null;
+  is_member?: boolean;
   created_at: string;
 }
 
@@ -368,3 +325,47 @@ export interface SpaceInvite {
   is_revoked: boolean;
   created_at: string;
 }
+
+export type MediaCategoryFilter = 'all' | 'photos' | 'videos' | 'documents' | 'voice' | 'links';
+
+export interface MediaLibraryAttachment {
+  id: string;
+  message_id: string;
+  conversation_id: string;
+  conversation_name: string;
+  conversation_type: 'direct' | 'group' | string;
+  sender_id: string | null;
+  sender_name: string;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  url: string;
+  duration_seconds: number | null;
+  waveform: number[] | null;
+  created_at: string;
+}
+
+export interface MediaLibraryLink {
+  message_id: string;
+  conversation_id: string;
+  conversation_name: string;
+  conversation_type: 'direct' | 'group' | string;
+  sender_name: string;
+  content: string;
+  created_at: string;
+  urls: string[];
+}
+
+export interface TranslationResource {
+  [key: string]: string;
+}
+
+export const DISAPPEARING_PRESETS = [
+  { seconds: 0, label: 'Off', shortLabel: 'Off' },
+  { seconds: 10, label: '10 seconds', shortLabel: '10s' },
+  { seconds: 60, label: '1 minute', shortLabel: '1m' },
+  { seconds: 3600, label: '1 hour', shortLabel: '1h' },
+  { seconds: 86400, label: '24 hours', shortLabel: '24h' },
+  { seconds: 604800, label: '7 days', shortLabel: '7d' },
+  { seconds: 2592000, label: '30 days', shortLabel: '30d' },
+] as const;

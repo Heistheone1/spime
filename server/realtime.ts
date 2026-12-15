@@ -2,6 +2,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type http from 'node:http';
 import { db } from './db';
 import { hashToken, parseCookies } from './security';
+import type { IncomingMessage } from 'node:http';
 
 interface AuthedSocket extends WebSocket {
   userId?: string;
@@ -95,17 +96,39 @@ function notifyPresence(userId: string, onlineStatus: 'online' | 'offline'): voi
 }
 
 export function setupRealtimeServer(server: http.Server): WebSocketServer {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  // Claim only the /ws upgrade path. Other upgrade endpoints (for example
+  // /ws/translate) register their own 'upgrade' listeners; a shared server
+  // with `path` set would abort them with HTTP 400 before they run.
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '').split('?')[0];
+    if (pathname !== '/ws') return;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
 
   wss.on('connection', (ws: AuthedSocket, req) => {
     const url = new URL(req.url || '/ws', 'http://localhost');
     const queryToken = url.searchParams.get('token');
-    const cookies = parseCookies(req.headers.cookie);
+    const cookies = parseCookies(req);
     const token = queryToken || cookies.spime_session;
     const userId = authenticateToken(token);
 
     if (!userId) {
       ws.close(4001, 'Unauthorized');
+      return;
+    }
+
+    // Verification policy: an unverified session gets no realtime channel
+    // (typing indicators, WebRTC signaling, call events). The client keeps
+    // retrying and connects normally once the address is verified.
+    const profile = db.prepare('SELECT email_verified FROM profiles WHERE id = ?').get(userId) as
+      | { email_verified: number }
+      | undefined;
+    if (!profile || profile.email_verified !== 1) {
+      ws.close(4003, 'Email verification required');
       return;
     }
 
