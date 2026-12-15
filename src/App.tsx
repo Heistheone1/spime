@@ -7,6 +7,7 @@ import { ToastProvider } from './components/ui/Toast';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { RealtimeProvider } from './context/RealtimeContext';
 import { LoadingState } from './components/ui/StateViews';
+import { registerSW } from './serviceWorker';
 import WelcomePage from './pages/auth/WelcomePage';
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
@@ -22,6 +23,10 @@ import NotificationsPage from './pages/app/NotificationsPage';
 import ProfilePage from './pages/app/ProfilePage';
 import SettingsPage from './pages/app/SettingsPage';
 import SpacesPage from './pages/app/SpacesPage';
+import AdminOverview from './pages/admin/AdminOverview';
+import AdminUsers from './pages/admin/AdminUsers';
+import AdminSupport from './pages/admin/AdminSupport';
+import AdminAnalytics from './pages/admin/AdminAnalytics';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -44,6 +49,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (!user) {
     return <Navigate to="/login" replace />;
   }
+  // Verification policy: unverified accounts are held on the verification page.
+  if (!user.email_verified) {
+    return <Navigate to="/verify-email" replace />;
+  }
   return <>{children}</>;
 }
 
@@ -56,10 +65,17 @@ function RootRedirect() {
       </div>
     );
   }
+  if (user && !user.email_verified) {
+    return <Navigate to="/verify-email" replace />;
+  }
   return <Navigate to={user ? '/app/chats' : '/welcome'} replace />;
 }
 
 export default function App() {
+  React.useEffect(() => {
+    void registerSW();
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
@@ -111,6 +127,10 @@ export default function App() {
                       <Route path="spaces" element={<SpacesPage />} />
                       <Route path="spaces/:spaceId" element={<SpacesPage />} />
                       <Route path="spaces/:spaceId/:channelId" element={<SpacesPage />} />
+                      <Route path="admin/overview" element={<AdminOverview />} />
+                      <Route path="admin/users" element={<AdminUsers />} />
+                      <Route path="admin/support" element={<AdminSupport />} />
+                      <Route path="admin/analytics" element={<AdminAnalytics />} />
                     </Route>
 
                     <Route path="*" element={<Navigate to="/welcome" replace />} />

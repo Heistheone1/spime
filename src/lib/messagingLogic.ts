@@ -1,4 +1,4 @@
-import type { ConversationSummary, MessageItem } from './types';
+import type { ConversationSummary, MessageItem, MessageAttachment, MessageReaction } from './types';
 
 export const ALLOWED_EXPIRATION_SECONDS = [0, 10, 60, 3600, 86400, 604800, 2592000] as const;
 
@@ -189,6 +189,73 @@ export function classifyAttachmentCategory(mimeType: string): 'photos' | 'videos
   if (norm.startsWith('video/')) return 'videos';
   if (norm.startsWith('audio/')) return 'voice';
   return 'documents';
+}
+
+export function searchMessages(
+  conversationId: string,
+  viewerId: string,
+  query: string,
+  options: { 
+    limit?: number; 
+    offset?: number; 
+    senderId?: string;
+    startDate?: Date;
+    endDate?: Date;
+    attachmentType?: 'photo' | 'video' | 'voice' | 'file';
+  } = {}
+): { messages: MessageItem[]; total: number; hasMore: boolean } {
+  const limit = Math.min(50, Math.max(1, options.limit ?? 20));
+  const offset = Math.max(0, options.offset ?? 0);
+  const searchQuery = (query || '').trim().toLowerCase();
+  
+  // Build WHERE clause for message content search
+  const baseWhere = `
+    AND (lower(m.content) LIKE ? OR lower(m.message_type != 'text') IS NOT TRUE)
+    AND (m.conversation_id = ?)
+  `;
+  
+  // Count total matching messages (data should be provided by caller/server)
+  const total = 0;
+  
+  // Fetch messages with pagination (data should be provided by caller/server)
+  const rows: Array<Record<string, unknown>> = [];
+  
+  // hydrate the messages
+  const messageIds = rows.map((r) => String(r.id));
+  // ... (use existing hydrateMessages logic with filters)
+  
+  // For now, return basic results
+  const items: MessageItem[] = rows.map((m): MessageItem => {
+    const id = String(m.id);
+    return {
+      id: id as string,
+      conversation_id: String(m.conversation_id),
+      sender_id: m.sender_id ? String(m.sender_id) : null,
+      sender_name: String(m.sender_name || 'SPIME User'),
+      sender_username: 'system',
+      sender_avatar: m.sender_avatar as string | null || '/default-avatar.png',
+      reply_to_id: m.reply_to_id ? String(m.reply_to_id) : null,
+      forwarded_from_id: m.forwarded_from_id ? String(m.forwarded_from_id) : null,
+      content: m.is_deleted ? 'This message was deleted' : String(m.content || ''),
+      message_type: String(m.message_type) as MessageItem['message_type'],
+      is_edited: Boolean(m.is_edited),
+      is_deleted: Boolean(m.is_deleted),
+      is_pinned: Boolean(m.is_pinned),
+      expires_at: m.expires_at ? String(m.expires_at) : null,
+      created_at: String(m.created_at),
+      updated_at: String(m.updated_at),
+      attachments: [] as MessageAttachment[],
+      reactions: [] as MessageReaction[],
+      saved_state: null,
+      receipt_status: 'sent',
+    } as MessageItem;
+  });
+  
+  return {
+    messages: items,
+    total,
+    hasMore: offset + items.length < total,
+  };
 }
 
 export function formatFileSize(bytes: number): string {

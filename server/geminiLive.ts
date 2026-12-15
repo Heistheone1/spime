@@ -4,15 +4,23 @@ import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
 import { hashToken, parseCookies } from './security';
 import { db } from './db';
 
-const liveAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+// Lazily initialised so environment variables are loaded before the SDK reads
+// GEMINI_API_KEY, and so a missing key does not crash the whole server on boot.
+let liveAi: GoogleGenAI | null = null;
+function getLiveClient(): GoogleGenAI | null {
+  if (!process.env.GEMINI_API_KEY) return null;
+  if (!liveAi) {
+    liveAi = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+    });
+  }
+  return liveAi;
+}
+
+// Model that exposes bidiGenerateContent for this API key; override with
+// GEMINI_LIVE_MODEL to point at a different live/translate model.
+const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL || 'gemini-4-live-translate';
 
 interface AuthedSocket extends WebSocket {
   userId?: string;
@@ -33,7 +41,7 @@ export function setupLiveTranslateServer(server: http.Server): WebSocketServer {
   wss.on('connection', async (ws: AuthedSocket, req) => {
     const url = new URL(req.url || '', `http://${req.headers.host}`);
     const queryToken = url.searchParams.get('token');
-    const cookies = parseCookies(req.headers.cookie);
+    const cookies = parseCookies(req);
     const token = queryToken || cookies.spime_session;
 
     if (!token) {
@@ -45,14 +53,27 @@ export function setupLiveTranslateServer(server: http.Server): WebSocketServer {
     const nowIso = new Date().toISOString();
     const row = db
       .prepare(
-        `SELECT s.user_id FROM user_sessions s
+        `SELECT s.user_id, p.email_verified FROM user_sessions s
          JOIN profiles p ON p.id = s.user_id
          WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND p.is_suspended = 0`
       )
-      .get(hashed, nowIso) as { user_id: string } | undefined;
+      .get(hashed, nowIso) as { user_id: string; email_verified: number } | undefined;
 
     if (!row) {
       ws.close(4001, 'Unauthorized');
+      return;
+    }
+
+    // Verification policy: live translation requires a verified address.
+    if (row.email_verified !== 1) {
+      ws.close(4003, 'Email verification required');
+      return;
+    }
+
+    const client = getLiveClient();
+    if (!client) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Live translation is not configured on this server.' }));
+      ws.close(1011, 'Gemini not configured');
       return;
     }
 
@@ -65,14 +86,15 @@ export function setupLiveTranslateServer(server: http.Server): WebSocketServer {
     const connectGeminiLive = async (lang: string) => {
       try {
         if (liveSession) {
-          try { await liveSession.close(); } catch {}
+          try { await liveSession.close(); } catch { /* ignore */ }
         }
-        liveSession = await liveAi.live.connect({
-          model: 'gemini-4-live-translate',
+        liveSession = await client.live.connect({
+          model: LIVE_MODEL,
           config: {
             responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},
             outputAudioTranscription: {},
+            // Ask the model to translate into the selected target language.
             translationConfig: {
               targetLanguageCode: lang,
               echoTargetLanguage: false,
@@ -103,16 +125,19 @@ export function setupLiveTranslateServer(server: http.Server): WebSocketServer {
               isConnected = false;
             },
             onerror: (err: any) => {
-              console.error('Gemini Live Translate error:', err);
+              console.error('Gemini Live error:', err);
               if (ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'error', message: err?.message || 'Translation connection error' }));
               }
-            }
+            },
           },
         });
         isConnected = true;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ready', lang }));
+        }
       } catch (err: any) {
-        console.error('Failed to connect Gemini Live Translate:', err);
+        console.error('Failed to connect Gemini Live:', err);
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'error', message: err?.message || 'Failed to initialize live translation' }));
         }
@@ -141,7 +166,7 @@ export function setupLiveTranslateServer(server: http.Server): WebSocketServer {
 
     ws.on('close', () => {
       if (liveSession) {
-        try { liveSession.close(); } catch {}
+        try { liveSession.close(); } catch { /* ignore */ }
       }
     });
   });

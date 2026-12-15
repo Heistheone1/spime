@@ -24,6 +24,7 @@ export interface ActiveCallSession {
   peerAvatar: string | null;
   direction: 'incoming' | 'outgoing';
   status: 'ringing' | 'connecting' | 'connected';
+  startedAt?: string; // authoritative call start timestamp from the server
 }
 
 type WsListener = (event: string, payload: Record<string, unknown>) => void;
@@ -231,7 +232,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
           } else if (event === 'call:incoming') {
             setIncomingCall(payload as unknown as IncomingCallEvent);
           } else if (event === 'call:accepted') {
-            setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+            const accepted = payload as unknown as { startedAt?: string };
+            setActiveCall((prev) => (prev ? { ...prev, status: 'connected', startedAt: accepted.startedAt } : prev));
           } else if (event === 'call:rejected' || event === 'call:ended') {
             setIncomingCall(null);
             setActiveCall(null);

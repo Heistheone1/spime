@@ -4,13 +4,22 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "concurrently -n server,vite -c cyan,magenta \"tsx server.ts\" \"vite\"",
+    "server": "tsx server.ts",
     "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/messagingLogic.test.ts"
+    "test": "tsx --test src/lib/messagingLogic.test.ts server/clientIp.test.ts server/mailer.test.ts server/db.seed.test.ts",
+    "test:e2e": "node scripts/e2e-smoke.mjs",
+    "test:smtp": "node scripts/smtp-delivery-test.mjs",
+    "test:security": "node scripts/security-policy-test.mjs",
+    "test:features": "node scripts/features-verification-test.mjs",
+    "test:translate": "node scripts/gemini-translate-roundtrip.mjs",
+    "test:call": "node scripts/livekit-call-test.mjs",
+    "test:visual": "node scripts/visual-qa.mjs",
+    "test:prodserve": "node scripts/production-serve-test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -19,6 +28,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/react-query": "^5.108.7",
     "@types/multer": "^2.3.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
     "clsx": "^2.1.1",
@@ -29,24 +39,26 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "multer": "^2.5.0",
+    "nodemailer": "^10.6.7",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-hook-form": "^7.93.0",
     "react-router-dom": "^7.18.7",
     "tailwind-merge": "^3.7.3",
+    "tsx": "^4.23.16",
     "vite": "^8.3.0",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "concurrently": "^10.1.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

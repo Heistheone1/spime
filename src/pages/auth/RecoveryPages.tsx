@@ -26,10 +26,14 @@ export function ForgotPasswordPage() {
   const onSubmit = async (values: z.infer<typeof schema>) => {
     setError(null);
     try {
-      const res = await apiFetch<{ message: string; resetTokenPreview?: string }>('/api/auth/forgot-password', {
+      const res = await apiFetch<{ message: string; resetTokenPreview?: string; emailSent?: boolean }>('/api/auth/forgot-password', {
         method: 'POST',
         json: values,
       });
+      if (res.emailSent === false) {
+        setError('The reset email could not be delivered. Please try again later.');
+        return;
+      }
       setSubmittedMessage(res.message);
       setTokenPreview(res.resetTokenPreview || null);
     } catch (err) {

@@ -14,6 +14,7 @@ import {
   Phone,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Users,
   UsersRound,
@@ -118,6 +119,9 @@ export function AppShell() {
     { to: '/app/notifications', label: 'Notifications', icon: Bell, badge: unreadNotifs },
     { to: '/app/archived', label: 'Archived', icon: Archive, badge: 0 },
     { to: '/app/settings', label: 'Settings', icon: Settings, badge: 0 },
+    ...(user?.role === 'admin'
+      ? [{ to: '/app/admin/overview', label: 'Admin console', icon: ShieldCheck, badge: 0 }]
+      : []),
   ];
 
   const handleLogout = async () => {

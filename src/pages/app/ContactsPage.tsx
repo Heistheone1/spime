@@ -33,7 +33,12 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
 
   const requestsQuery = useQuery({
     queryKey: ['friend-requests'],
-    queryFn: () => apiFetch<{ requests: FriendRequestItem[] }>('/api/friend-requests'),
+    queryFn: () =>
+      apiFetch<{
+        requests: FriendRequestItem[];
+        incoming: FriendRequestItem[];
+        outgoing: FriendRequestItem[];
+      }>('/api/friend-requests'),
   });
 
   const followRequestsQuery = useQuery({
@@ -53,6 +58,7 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
     onSuccess: () => {
       toast({ type: 'success', title: 'Connection request sent' });
       void queryClient.invalidateQueries({ queryKey: ['friend-requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['profiles-discover'] });
     },
     onError: (err) => {
       toast({ type: 'error', title: err instanceof Error ? err.message : 'Unable to send request' });
@@ -69,6 +75,10 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
       });
       void queryClient.invalidateQueries({ queryKey: ['friend-requests'] });
       void queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      void queryClient.invalidateQueries({ queryKey: ['profiles-discover'] });
+    },
+    onError: (err) => {
+      toast({ type: 'error', title: err instanceof Error ? err.message : 'Unable to respond' });
     },
   });
 
@@ -125,7 +135,24 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
     }
   };
 
+  const removeContactMutation = useMutation({
+    mutationFn: (contact: UserProfile) => apiFetch(`/api/contacts/${contact.id}`, { method: 'DELETE' }),
+    onSuccess: (_data, contact) => {
+      toast({ type: 'info', title: `Removed ${contact.display_name}` });
+      void queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      void queryClient.invalidateQueries({ queryKey: ['profiles-discover'] });
+    },
+    onError: (err) => {
+      toast({ type: 'error', title: err instanceof Error ? err.message : 'Unable to remove contact' });
+    },
+  });
+
   const contacts = contactsQuery.data?.contacts || [];
+  const incomingRequests = requestsQuery.data?.incoming || [];
+  const outgoingRequests = requestsQuery.data?.outgoing || [];
+  const incomingFollows = followRequestsQuery.data?.incoming || [];
+  const outgoingFollows = followRequestsQuery.data?.outgoing || [];
+  const contactIds = new Set(contacts.map((c) => c.id));
   const onlineCount = contacts.filter((c) => c.online_status === 'online').length;
   const filteredContacts = contacts.filter((c) => {
     if (contactFilter === 'online' && c.online_status !== 'online') return false;
@@ -177,7 +204,160 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
       </header>
 
       <div className="max-w-5xl mx-auto p-4 sm:p-8 space-y-6">
+        {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
+          <section className="bg-white dark:bg-[#101016] border border-[#11111B]/10 dark:border-white/[0.08] rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#11111B]/10 dark:border-white/[0.08] flex items-center justify-between">
+              <h2 className="font-display text-sm font-bold">Connection requests</h2>
+              <span className="text-[11px] font-mono text-[#71718A] dark:text-[#717184] tabular-nums">
+                {incomingRequests.length} incoming · {outgoingRequests.length} sent
+              </span>
+            </div>
+            <ul className="divide-y divide-[#11111B]/10 dark:divide-white/[0.06]">
+              {incomingRequests.map((request) => (
+                <li key={request.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <Link
+                    to={`/app/profile/${request.sender?.username || ''}`}
+                    className="flex items-center gap-3 min-w-0"
+                  >
+                    <Avatar
+                      src={request.sender?.avatar_url}
+                      name={request.sender?.display_name || 'SPIME member'}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">
+                        {request.sender?.display_name || 'SPIME member'}
+                      </p>
+                      <p className="text-[11px] text-[#52526B] dark:text-[#A1A1B5] truncate">
+                        @{request.sender?.username || 'member'}
+                        {request.message ? ` · ${request.message}` : ' wants to connect'}
+                      </p>
+                    </div>
+                  </Link>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      onClick={() => respondMutation.mutate({ id: request.id, action: 'accept' })}
+                      loading={respondMutation.isPending && respondMutation.variables?.id === request.id}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Accept
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => respondMutation.mutate({ id: request.id, action: 'reject' })}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Decline
+                    </Button>
+                  </div>
+                </li>
+              ))}
+              {outgoingRequests.map((request) => (
+                <li key={request.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar
+                      src={request.receiver?.avatar_url}
+                      name={request.receiver?.display_name || 'SPIME member'}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">
+                        {request.receiver?.display_name || 'SPIME member'}
+                      </p>
+                      <p className="text-[11px] text-[#52526B] dark:text-[#A1A1B5] truncate">
+                        @{request.receiver?.username || 'member'} · request pending
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => cancelRequestMutation.mutate(request.id)}
+                    loading={cancelRequestMutation.isPending}
+                  >
+                    Cancel request
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
+        {(incomingFollows.length > 0 || outgoingFollows.length > 0) && (
+          <section className="bg-white dark:bg-[#101016] border border-[#11111B]/10 dark:border-white/[0.08] rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#11111B]/10 dark:border-white/[0.08]">
+              <h2 className="font-display text-sm font-bold">Follow requests</h2>
+              <p className="text-[11px] text-[#71718A] dark:text-[#717184] mt-0.5">
+                Required because these accounts keep their following list private.
+              </p>
+            </div>
+            <ul className="divide-y divide-[#11111B]/10 dark:divide-white/[0.06]">
+              {incomingFollows.map((request) => (
+                <li key={request.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <Link
+                    to={`/app/profile/${request.sender?.username || ''}`}
+                    className="flex items-center gap-3 min-w-0"
+                  >
+                    <Avatar
+                      src={request.sender?.avatar_url}
+                      name={request.sender?.display_name || 'SPIME member'}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">
+                        {request.sender?.display_name || 'SPIME member'}
+                      </p>
+                      <p className="text-[11px] text-[#52526B] dark:text-[#A1A1B5] truncate">
+                        @{request.sender?.username || 'member'} wants to follow you
+                      </p>
+                    </div>
+                  </Link>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      onClick={() => respondFollowMutation.mutate({ id: request.id, action: 'accept' })}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Approve
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => respondFollowMutation.mutate({ id: request.id, action: 'reject' })}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Decline
+                    </Button>
+                  </div>
+                </li>
+              ))}
+              {outgoingFollows.map((request) => (
+                <li key={request.id} className="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar name={request.receiver?.display_name || 'SPIME member'} size="sm" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">
+                        {request.receiver?.display_name || 'SPIME member'}
+                      </p>
+                      <p className="text-[11px] text-[#52526B] dark:text-[#A1A1B5] truncate">
+                        Follow request pending.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => cancelFollowRequestMutation.mutate(request.receiver_id)}
+                  >
+                    Cancel
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {tab === 'contacts' && (
           <div className="bg-white dark:bg-[#101016] border border-[#11111B]/10 dark:border-white/[0.08] rounded-2xl overflow-hidden">
@@ -282,11 +462,9 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
                       size="sm"
                       variant="ghost"
                       aria-label={`Remove ${c.display_name}`}
-                      onClick={async () => {
-                        await apiFetch(`/api/contacts/${c.id}`, { method: 'DELETE' });
-                        void queryClient.invalidateQueries({ queryKey: ['contacts'] });
-                        toast({ type: 'info', title: `Removed ${c.display_name}` });
-                      }}
+                      title={`Remove ${c.display_name} from contacts`}
+                      onClick={() => removeContactMutation.mutate(c)}
+                      loading={removeContactMutation.isPending && removeContactMutation.variables?.id === c.id}
                     >
                       <UserMinus className="h-4 w-4 text-[#71718A] hover:text-[#EF4444]" />
                     </Button>
@@ -323,6 +501,9 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
             ) : (
               <ul className="divide-y divide-[#11111B]/10 dark:divide-white/[0.06]">
                 {(discoverQuery.data?.profiles || []).map((p) => {
+                  const isContact = contactIds.has(p.id);
+                  const incoming = incomingRequests.find((r) => r.sender_id === p.id);
+                  const outgoing = outgoingRequests.find((r) => r.receiver_id === p.id);
                   return (
                     <li key={p.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <Link to={`/app/profile/${p.username}`} className="flex items-center gap-3 min-w-0">
@@ -348,10 +529,47 @@ export default function ContactsPage({ defaultTab = 'contacts' }: { defaultTab?:
                             size="sm"
                           />
                         )}
-                        <Button size="sm" variant="secondary" onClick={() => void startDirectChat(p.id)}>
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          Message
-                        </Button>
+                        {isContact ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#16A34A] dark:text-[#4ADE80]">
+                              <UserCheck className="h-3.5 w-3.5" />
+                              Connected
+                            </span>
+                            <Button size="sm" variant="secondary" onClick={() => void startDirectChat(p.id)}>
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              Message
+                            </Button>
+                          </>
+                        ) : incoming ? (
+                          <Button
+                            size="sm"
+                            onClick={() => respondMutation.mutate({ id: incoming.id, action: 'accept' })}
+                            loading={respondMutation.isPending && respondMutation.variables?.id === incoming.id}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Accept request
+                          </Button>
+                        ) : outgoing ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => cancelRequestMutation.mutate(outgoing.id)}
+                          >
+                            Requested · Cancel
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            onClick={() => sendRequestMutation.mutate({ receiverId: p.id })}
+                            loading={
+                              sendRequestMutation.isPending &&
+                              sendRequestMutation.variables?.receiverId === p.id
+                            }
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            Connect
+                          </Button>
+                        )}
                       </div>
                     </li>
                   );
